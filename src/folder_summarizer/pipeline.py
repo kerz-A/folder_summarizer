@@ -23,6 +23,7 @@ from folder_summarizer.extractors import (
     PDFExtractor,
 )
 from folder_summarizer.summarizers import BaseSummarizer, OpenRouterSummarizer
+from folder_summarizer.text_cleaner import clean_ocr_text
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +116,7 @@ class Pipeline:
         return files
 
     def _extract_all(self, files: list[Path]) -> list[ExtractionResult]:
-        """Шаг 2: извлечение текста из всех файлов."""
+        """Шаг 2: извлечение текста из всех файлов + очистка OCR-артефактов."""
         results: list[ExtractionResult] = []
 
         for file_path in files:
@@ -125,6 +126,17 @@ class Pipeline:
                 continue
             try:
                 result = extractor.extract(file_path)
+
+                # Очистка OCR-артефактов перед отправкой в LLM
+                cleaned_text = clean_ocr_text(result.text)
+                result = ExtractionResult(
+                    file_path=result.file_path,
+                    file_name=result.file_name,
+                    text=cleaned_text,
+                    page_count=result.page_count,
+                    method=result.method,
+                )
+
                 results.append(result)
                 logger.info("  ✓ %s → %d симв. [%s]", file_path.name, len(result.text), result.method)
             except Exception:

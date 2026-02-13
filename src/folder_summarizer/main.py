@@ -22,10 +22,10 @@ from folder_summarizer.pipeline import Pipeline
 
 _EPILOG = """\
 Бесплатные модели OpenRouter:
-  google/gemma-3-1b-it:free       (по умолчанию, быстрая)
-  meta-llama/llama-4-scout:free   (большой контекст 512K)
-  qwen/qwen3-8b:free              (хорошее качество)
-  deepseek/deepseek-r1-0528:free  (reasoning)
+  openrouter/free                      (по умолчанию, авто-роутер)
+  deepseek/deepseek-chat-v3-0324:free  (хорошее качество)
+  meta-llama/llama-4-scout:free        (большой контекст 512K)
+  mistralai/mistral-small-3.1-24b-instruct:free
 
 Переменные окружения:
   OPENROUTER_API_KEY  — API-ключ (обязательно)

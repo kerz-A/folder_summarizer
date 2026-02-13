@@ -3,7 +3,7 @@
 
 Стратегия:
     1. Извлечь встроенный текст через PyMuPDF (быстро, точно).
-    2. Если текста мало — PDF является сканом → OCR через Tesseract.
+    2. Если текста мало — PDF является сканом → предобработка + OCR.
 """
 
 from __future__ import annotations
@@ -16,16 +16,19 @@ import pytesseract
 from PIL import Image
 
 from folder_summarizer.extractors.base import BaseExtractor, ExtractionResult
+from folder_summarizer.image_preprocessor import preprocess_for_ocr
 
 logger = logging.getLogger(__name__)
 
 # Минимум символов, чтобы считать PDF текстовым (не сканом)
 _MIN_NATIVE_TEXT_LENGTH = 50
 
+_TESSERACT_CONFIG = "--psm 6"
+
 
 class PDFExtractor(BaseExtractor):
     """
-    Извлекает текст из PDF — нативный текст или OCR для сканов.
+    Извлекает текст из PDF — нативный текст или предобработка + OCR для сканов.
 
     Args:
         ocr_languages: Языки Tesseract (по умолчанию ``rus+eng``).
@@ -51,7 +54,7 @@ class PDFExtractor(BaseExtractor):
             method = "pymupdf_native"
 
             if len(text) < _MIN_NATIVE_TEXT_LENGTH:
-                logger.info("PDF: мало нативного текста → OCR (%d стр.)", page_count)
+                logger.info("PDF: мало нативного текста → предобработка + OCR (%d стр.)", page_count)
                 text = self._try_ocr(doc)
                 method = "pymupdf_ocr"
         finally:
@@ -76,13 +79,21 @@ class PDFExtractor(BaseExtractor):
         return "\n\n".join(pages).strip()
 
     def _try_ocr(self, doc: fitz.Document) -> str:
-        """OCR каждой страницы через Tesseract."""
+        """OCR каждой страницы: рендер → предобработка → Tesseract."""
         parts: list[str] = []
 
         for idx, page in enumerate(doc):
             pixmap = page.get_pixmap(dpi=self._ocr_dpi)
             image = Image.frombytes("RGB", [pixmap.width, pixmap.height], pixmap.samples)
-            page_text = pytesseract.image_to_string(image, lang=self._ocr_languages)
+
+            # Предобработка для улучшения OCR
+            processed = preprocess_for_ocr(image)
+
+            page_text = pytesseract.image_to_string(
+                processed,
+                lang=self._ocr_languages,
+                config=_TESSERACT_CONFIG,
+            )
 
             if page_text.strip():
                 parts.append(f"--- Страница {idx + 1} ---\n{page_text}")

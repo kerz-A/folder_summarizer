@@ -32,7 +32,7 @@ class Config:
     # Бесплатные модели: google/gemma-3-1b-it:free, meta-llama/llama-4-scout:free,
     #                    qwen/qwen3-8b:free, deepseek/deepseek-r1-0528:free
     llm_model: str = field(
-        default_factory=lambda: os.getenv("LLM_MODEL", "google/gemma-3-1b-it:free")
+        default_factory=lambda: os.getenv("LLM_MODEL", "openrouter/free")
     )
 
     # ── OCR ──────────────────────────────────────────────────────────
