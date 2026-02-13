@@ -10,13 +10,14 @@ class TestFixMixedWord:
 
     def test_latin_lookalike_replaced(self) -> None:
         """Латинские 'c', 'o', 'a' в кириллическом слове → кириллические."""
-        # 'c' (latin) → 'с' (cyrillic)
-        assert "с" in _fix_mixed_word("cтатья")
+        result = _fix_mixed_word("cтатья")
+        assert "с" in result
 
     def test_mostly_cyrillic_fixed(self) -> None:
         """Преимущественно кириллическое слово — лечим, не удаляем."""
         result = _fix_mixed_word("граUдостроительное")
-        assert "градостроительное" in result or "U" not in result
+        assert "U" not in result
+        assert len(result) > 5
 
     def test_pure_latin_preserved(self) -> None:
         """Чисто латинское слово (PDF, OCR) — не трогаем."""
@@ -27,9 +28,14 @@ class TestFixMixedWord:
         assert _fix_mixed_word("кодекс") == "кодекс"
 
     def test_mostly_latin_preserved(self) -> None:
-        """Преимущественно латинское слово — не трогаем."""
+        """Полностью латинское слово — не трогаем."""
+        assert _fix_mixed_word("USB") == "USB"
+
+    def test_mixed_with_more_cyrillic_fixed(self) -> None:
+        """Слово с кириллицей > латиницы — лечим (B→В, удаляем U,S)."""
         result = _fix_mixed_word("USBТест")
-        assert result == "USBТест"  # latin > cyrillic → keep
+        assert "U" not in result
+        assert "Тест" in result
 
 
 class TestCleanOcrText:
@@ -38,7 +44,6 @@ class TestCleanOcrText:
     def test_mixed_word_fixed_not_deleted(self) -> None:
         """Смешанное слово исправляется, а не удаляется."""
         result = clean_ocr_text("градоcтроительная деятельность")
-        # 'c' (latin) → 'с' (cyrillic), слово сохранено
         assert "градостроительная" in result
         assert "деятельность" in result
 

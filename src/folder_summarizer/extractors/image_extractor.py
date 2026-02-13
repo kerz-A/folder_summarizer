@@ -1,11 +1,11 @@
 """
 Экстрактор текста из изображений через Tesseract OCR.
 
-Включает предобработку изображений:
-- Масштабирование, повышение контраста, бинаризация, удаление шума.
-- Если стандартная предобработка не помогла — пробуем альтернативную.
+Стратегия: пробуем ВСЕ варианты предобработки, выбираем лучший
+по количеству распознанных кириллических символов.
 
-Поддерживаемые форматы: JPG, JPEG, PNG, WebP, TIFF, BMP.
+Эмпирически (debug_ocr.py) лучшая комбинация:
+  Upscale → Autocontrast → Double Sharpen + PSM 6
 """
 
 from __future__ import annotations
@@ -14,36 +14,32 @@ import logging
 from pathlib import Path
 
 import pytesseract
-from PIL import Image, ImageOps
+from PIL import Image
 
 from folder_summarizer.extractors.base import BaseExtractor, ExtractionResult
-from folder_summarizer.image_preprocessor import preprocess_for_ocr
+from folder_summarizer.image_preprocessor import (
+    preprocess_boost,
+    preprocess_for_ocr,
+    preprocess_simple,
+)
 
 logger = logging.getLogger(__name__)
 
-# Tesseract config: PSM 6 = предполагаем единый блок текста
-# Хорошо работает для фото страниц книг/документов
+# PSM 6 = блок текста. Лучший результат для фото страниц документов.
 _TESSERACT_CONFIG = "--psm 6"
-
-# Минимум символов кириллицы, чтобы считать OCR успешным
-_MIN_CYRILLIC_CHARS = 30
 
 
 def _count_cyrillic(text: str) -> int:
-    """Считает количество кириллических букв в тексте."""
+    """Считает количество кириллических букв."""
     return sum(1 for c in text if "\u0400" <= c <= "\u04ff")
 
 
 class ImageExtractor(BaseExtractor):
     """
-    OCR-экстрактор для изображений с предобработкой.
+    OCR-экстрактор для изображений с мульти-стратегией.
 
-    Стратегия (3 попытки с возрастающей обработкой):
-      1. Полная предобработка (grayscale → масштаб → контраст → бинаризация)
-      2. Упрощённая обработка (grayscale → контраст, без бинаризации)
-      3. Сырое изображение (без обработки, как раньше)
-
-    Выбирается результат с наибольшим количеством кириллических символов.
+    Пробует ВСЕ стратегии предобработки и выбирает результат
+    с наибольшим количеством кириллических символов.
 
     Args:
         ocr_languages: Языки Tesseract (по умолчанию ``rus+eng``).
@@ -61,14 +57,21 @@ class ImageExtractor(BaseExtractor):
 
         image = Image.open(file_path)
 
-        # Пробуем несколько стратегий, выбираем лучший результат
+        # Пробуем ВСЕ стратегии, выбираем лучший результат
         best_text = ""
-        best_method = ""
+        best_method = "failed"
         best_cyrillic = 0
 
-        for strategy_name, strategy_fn in self._strategies(image):
+        strategies = [
+            ("upscale_sharpen", lambda: preprocess_for_ocr(image.copy())),
+            ("boost_sharpen", lambda: preprocess_boost(image.copy())),
+            ("grayscale_contrast", lambda: preprocess_simple(image.copy())),
+            ("raw", lambda: self._raw_convert(image.copy())),
+        ]
+
+        for name, prepare_fn in strategies:
             try:
-                processed = strategy_fn()
+                processed = prepare_fn()
                 text = pytesseract.image_to_string(
                     processed,
                     lang=self._ocr_languages,
@@ -76,30 +79,23 @@ class ImageExtractor(BaseExtractor):
                 ).strip()
 
                 cyrillic = _count_cyrillic(text)
-                logger.info(
-                    "IMG [%s]: %d симв., %d кириллица",
-                    strategy_name, len(text), cyrillic,
-                )
+                logger.info("IMG [%s]: %d симв., %d кириллица", name, len(text), cyrillic)
 
                 if cyrillic > best_cyrillic:
                     best_text = text
-                    best_method = strategy_name
+                    best_method = name
                     best_cyrillic = cyrillic
 
-                # Если хороший результат — не пробуем дальше
-                if cyrillic >= _MIN_CYRILLIC_CHARS:
-                    break
-
             except Exception:
-                logger.warning("IMG [%s]: ошибка обработки", strategy_name)
+                logger.warning("IMG [%s]: ошибка обработки", name)
 
         if not best_text:
             best_text = "[IMG: не удалось извлечь текст]"
             best_method = "failed"
 
         logger.info(
-            "IMG: %s → %d симв., %d кириллица [%s]",
-            file_path.name, len(best_text), best_cyrillic, best_method,
+            "IMG: %s → ЛУЧШИЙ [%s]: %d симв., %d кириллица",
+            file_path.name, best_method, len(best_text), best_cyrillic,
         )
 
         return ExtractionResult(
@@ -110,24 +106,9 @@ class ImageExtractor(BaseExtractor):
             method=f"tesseract_{best_method}",
         )
 
-    def _strategies(self, image: Image.Image) -> list[tuple[str, callable]]:
-        """Список стратегий предобработки (от лучшей к простейшей)."""
-        return [
-            ("preprocessed", lambda: preprocess_for_ocr(image.copy())),
-            ("grayscale_contrast", lambda: self._simple_preprocess(image.copy())),
-            ("raw", lambda: self._raw_convert(image.copy())),
-        ]
-
-    @staticmethod
-    def _simple_preprocess(image: Image.Image) -> Image.Image:
-        """Упрощённая обработка: grayscale + контраст (без бинаризации)."""
-        gray = image.convert("L")
-        enhanced = ImageOps.autocontrast(gray, cutoff=2)
-        return enhanced
-
     @staticmethod
     def _raw_convert(image: Image.Image) -> Image.Image:
-        """Минимальная обработка: только конвертация в RGB/L."""
+        """Минимальная обработка: конвертация в RGB/L."""
         if image.mode not in ("RGB", "L"):
             return image.convert("RGB")
         return image

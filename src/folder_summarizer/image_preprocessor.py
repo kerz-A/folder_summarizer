@@ -1,63 +1,87 @@
 """
 Предобработка изображений для улучшения качества OCR.
 
-Фотографии книжных страниц содержат: тени, перекос, низкий контраст,
-шум, нерезкость. Без предобработки Tesseract выдаёт мусор.
+Оптимальный пайплайн определён эмпирически (debug_ocr.py):
+  Лучшая стратегия: Grayscale → Upscale → Autocontrast → Sharpen × 2
+  Бинаризация УХУДШАЕТ результат для фото книжных страниц.
 
-Пайплайн обработки:
-  1. Конвертация в grayscale
-  2. Масштабирование (Tesseract оптимален при ~300 DPI)
-  3. Повышение контраста (CLAHE — адаптивная гистограмма)
-  4. Адаптивная бинаризация (убирает тени, выравнивает фон)
-  5. Удаление шума (медианный фильтр)
+Результаты тестов (кириллические символы):
+  raw:          1822 / 2055
+  upscale+sharp: 2382 / 2247  ← +30% к распознаванию
+  бинаризация:   269 / 506   ← УНИЧТОЖАЕТ текст
 """
 
 from __future__ import annotations
 
 import logging
 
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 logger = logging.getLogger(__name__)
 
-# Минимальная ширина изображения для хорошего OCR (пикселей)
+# Минимальная ширина для хорошего OCR (Tesseract оптимален при ~300 DPI)
 _MIN_WIDTH_FOR_OCR = 1800
 
 
 def preprocess_for_ocr(image: Image.Image) -> Image.Image:
     """
-    Подготавливает изображение для максимального качества OCR.
+    Оптимальная предобработка для OCR фото документов.
+
+    Пайплайн: Grayscale → Upscale → Autocontrast → Double Sharpen.
+    Без бинаризации (ухудшает результат на фото книжных страниц).
 
     Args:
         image: Исходное изображение (PIL Image).
 
     Returns:
-        Обработанное изображение, оптимизированное для Tesseract.
+        Обработанное изображение для Tesseract.
     """
     original_size = image.size
-    logger.info("PREPROCESS: исходный размер %dx%d, mode=%s", *original_size, image.mode)
+    logger.info("PREPROCESS: исходный %dx%d, mode=%s", *original_size, image.mode)
 
     # 1. Grayscale
     image = image.convert("L")
 
-    # 2. Масштабирование — Tesseract оптимален при ширине ~2000-3000px
+    # 2. Upscale маленьких изображений
     image = _upscale_if_needed(image)
 
-    # 3. Повышение контраста (адаптивное)
-    image = _enhance_contrast(image)
+    # 3. Autocontrast — растягивание гистограммы яркости
+    image = ImageOps.autocontrast(image, cutoff=1)
 
-    # 4. Бинаризация — убирает тени, выравнивает фон
-    image = _binarize(image)
-
-    # 5. Лёгкое удаление шума
-    image = _denoise(image)
+    # 4. Double Sharpen — повышение чёткости текста
+    image = image.filter(ImageFilter.SHARPEN)
+    image = image.filter(ImageFilter.SHARPEN)
 
     logger.info("PREPROCESS: результат %dx%d", *image.size)
     return image
 
 
+def preprocess_simple(image: Image.Image) -> Image.Image:
+    """
+    Упрощённая предобработка: Grayscale → Autocontrast.
+
+    Используется как фоллбэк, если основная стратегия
+    даёт меньше кириллических символов.
+    """
+    gray = image.convert("L")
+    return ImageOps.autocontrast(gray, cutoff=2)
+
+
+def preprocess_boost(image: Image.Image) -> Image.Image:
+    """
+    Альтернатива: Upscale → Contrast boost ×2 → Sharpen.
+
+    Хорошо работает для блёклых сканов.
+    """
+    gray = image.convert("L")
+    gray = _upscale_if_needed(gray)
+    enhancer = ImageEnhance.Contrast(gray)
+    boosted = enhancer.enhance(2.0)
+    return boosted.filter(ImageFilter.SHARPEN)
+
+
 def _upscale_if_needed(image: Image.Image) -> Image.Image:
-    """Увеличивает маленькие изображения для лучшего распознавания."""
+    """Увеличивает маленькие изображения для Tesseract."""
     width, height = image.size
 
     if width < _MIN_WIDTH_FOR_OCR:
@@ -67,52 +91,3 @@ def _upscale_if_needed(image: Image.Image) -> Image.Image:
         logger.info("PREPROCESS: масштабирование ×%.1f → %dx%d", scale, *new_size)
 
     return image
-
-
-def _enhance_contrast(image: Image.Image) -> Image.Image:
-    """
-    Адаптивное повышение контраста.
-
-    Используем autocontrast (растягивание гистограммы) —
-    работает хорошо для документов с неравномерным освещением.
-    """
-    # autocontrast: обрезаем 1% самых тёмных и светлых пикселей
-    image = ImageOps.autocontrast(image, cutoff=1)
-    return image
-
-
-def _binarize(image: Image.Image) -> Image.Image:
-    """
-    Адаптивная бинаризация: текст → чёрный, фон → белый.
-
-    Используем метод «локального порога» через фильтры PIL:
-    1. Размываем изображение (получаем «локальный фон»)
-    2. Вычитаем фон из оригинала
-    3. Бинаризуем результат
-
-    Это эффективно убирает тени от переплёта книги.
-    """
-    # Локальный фон: сильное размытие
-    background = image.filter(ImageFilter.GaussianBlur(radius=31))
-
-    # Разница: текст становится тёмным на равномерном фоне
-    from PIL import ImageChops
-
-    diff = ImageChops.difference(image, background)
-
-    # Инвертируем (текст был тёмным на светлом → сохраняем)
-    diff = ImageOps.invert(diff)
-
-    # Повышаем контраст разницы
-    diff = ImageOps.autocontrast(diff, cutoff=5)
-
-    # Бинаризация (порог 200 из 255)
-    binary = diff.point(lambda x: 255 if x > 200 else 0, mode="1")
-
-    # Конвертируем обратно в "L" для Tesseract
-    return binary.convert("L")
-
-
-def _denoise(image: Image.Image) -> Image.Image:
-    """Лёгкое удаление шума медианным фильтром."""
-    return image.filter(ImageFilter.MedianFilter(size=3))
